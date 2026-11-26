@@ -1,5 +1,5 @@
 # ------------------------------------------------------------------------------
-# VPC Configuration
+# 1. VPC CONFIGURATION
 # ------------------------------------------------------------------------------
 module "vpc" {
   source = "./modules/vpc"
@@ -71,41 +71,138 @@ module "vpc" {
 }
 
 # ------------------------------------------------------------------------------
-# PSC GOOGLE API LOAD BALANCER 
+# 2. PSC NETWORK ENDPOINT GROUP (modules/network_endpoint_groups/psc_neg)
 # ------------------------------------------------------------------------------
-module "psc_google_api_ilb" {
-  source = "./modules/psc-google-api-ilb"
+module "psc_neg" {
+  source = "./modules/network_endpoint_groups/psc_neg"
 
-  project_id           = var.project_id
-  region               = var.region
-  name_prefix          = var.name_prefix
-  network_id           = module.vpc.vpc_id
-  subnetwork_id        = module.vpc.subnet_ids["${var.network_name}-workload-subnet"]
-  proxy_only_subnet_id = module.vpc.subnet_ids["${var.network_name}-proxy-subnet"]
-
-  # Google API Target (e.g. storage.googleapis.com, cloudkms.us-central1.rep.googleapis.com)
+  type               = "REGIONAL"
+  neg_type           = "PRIVATE_SERVICE_CONNECT"
+  neg_name           = "${var.name_prefix}-psc-neg"
+  description        = "PSC NEG targeting ${var.psc_target_service}"
+  location           = var.region
   psc_target_service = var.psc_target_service
-  custom_domain      = var.custom_domain
-
-  # DNS Configuration
-  create_dns_record = true
-  create_dns_zone   = true
-  dns_zone_name     = var.dns_zone_name
-  dns_domain        = var.dns_domain
-
-  # Security and Observability
-  enable_cloud_armor       = false
-  allowed_client_ip_ranges = var.cloud_armor_allowed_ip_ranges
-  enable_logging           = true
-  log_sample_rate          = 1.0
-
-  # SSL Configuration (Defaults to automated self-signed if null)
-  ssl_certificate_pem = var.ssl_certificate
-  ssl_private_key_pem = var.ssl_private_key
 }
 
 # ------------------------------------------------------------------------------
-# OPTIONAL VERIFICATION CLIENT VM
+# 3. REGIONAL SSL CERTIFICATE (Required for INTERNAL LB with enable_ssl = true)
+# ------------------------------------------------------------------------------
+resource "tls_private_key" "self_signed" {
+  count     = var.ssl_certificate == null ? 1 : 0
+  algorithm = "RSA"
+  rsa_bits  = 2048
+}
+
+resource "tls_self_signed_cert" "self_signed" {
+  count           = var.ssl_certificate == null ? 1 : 0
+  private_key_pem = tls_private_key.self_signed[0].private_key_pem
+
+  subject {
+    common_name  = var.custom_domain
+    organization = "Internal Enterprise Services"
+  }
+
+  validity_period_hours = 8760
+
+  allowed_uses = [
+    "key_encipherment",
+    "digital_signature",
+    "server_auth",
+  ]
+
+  dns_names = [var.custom_domain]
+}
+
+resource "google_compute_region_ssl_certificate" "this" {
+  name_prefix = "${var.name_prefix}-cert-"
+  project     = var.project_id
+  region      = var.region
+  description = "SSL Certificate for ${var.name_prefix} Internal Load Balancer"
+  certificate = var.ssl_certificate != null ? var.ssl_certificate : tls_self_signed_cert.self_signed[0].cert_pem
+  private_key = var.ssl_private_key != null ? var.ssl_private_key : tls_private_key.self_signed[0].private_key_pem
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+# ------------------------------------------------------------------------------
+# 4. REGIONAL INTERNAL APPLICATION LOAD BALANCER (modules/lb)
+# ------------------------------------------------------------------------------
+module "lb" {
+  source = "./modules/lb"
+
+  project_id         = var.project_id
+  name               = var.name_prefix
+  load_balancer_type = "INTERNAL"
+  region             = var.region
+  network            = module.vpc.vpc_id
+  subnetwork         = module.vpc.subnet_ids["${var.network_name}-workload-subnet"]
+
+  # Proxy-only subnet is already created by module.vpc
+  create_proxy_only_subnet = false
+  create_static_ip         = true
+
+  # HTTPS listener configuration
+  enable_http                = false
+  enable_ssl                 = true
+  managed_ssl_certificate    = false
+  ssl_certificate_ids        = [google_compute_region_ssl_certificate.this.id]
+  ssl_policy_profile         = "RESTRICTED"
+  ssl_policy_min_tls_version = "TLS_1_2"
+
+  # Cloud Armor is not supported on INTERNAL LBs in modules/lb
+  enable_cloud_armor = false
+  enable_logging     = true
+
+  backends = {
+    psc-api = {
+      description       = "PSC NEG backend for ${var.psc_target_service}"
+      protocol          = "HTTPS"
+      is_default        = true
+      enable_cdn        = false
+      is_serverless_neg = true
+      log_sample_rate   = 1.0
+      groups = [
+        {
+          group           = module.psc_neg.id
+          capacity_scaler = 1.0
+        }
+      ]
+    }
+  }
+
+  depends_on = [module.vpc]
+}
+
+# ------------------------------------------------------------------------------
+# 5. CLOUD DNS PRIVATE MANAGED ZONE & RECORD SET
+# ------------------------------------------------------------------------------
+resource "google_dns_managed_zone" "private_zone" {
+  name        = var.dns_zone_name
+  project     = var.project_id
+  dns_name    = "${var.dns_domain}."
+  description = "Private DNS zone for custom domain mapping to PSC Google API ILB"
+  visibility  = "private"
+
+  private_visibility_config {
+    networks {
+      network_url = module.vpc.vpc_id
+    }
+  }
+}
+
+resource "google_dns_record_set" "custom_domain_record" {
+  name         = "${var.custom_domain}."
+  project      = var.project_id
+  managed_zone = google_dns_managed_zone.private_zone.name
+  type         = "A"
+  ttl          = 300
+  rrdatas      = [module.lb.lb_ip_address]
+}
+
+# ------------------------------------------------------------------------------
+# 6. OPTIONAL VERIFICATION CLIENT VM
 # ------------------------------------------------------------------------------
 resource "google_compute_instance" "client_vm" {
   count        = var.enable_client_vm ? 1 : 0
