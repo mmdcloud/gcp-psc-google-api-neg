@@ -20,14 +20,14 @@ dns_domain    = "internal.example.com"
 # - aiplatform.internal.example.com -> aiplatform.us-central1.rep.googleapis.com
 psc_apis = {
   storage = {
-    service_prefix = "storage"
+    target_service = "storage.us-central1.rep.googleapis.com"
     is_default     = true
   }
   bigquery = {
-    service_prefix = "bigquery"
+    target_service = "bigquery.us-central1.rep.googleapis.com"
   }
   aiplatform = {
-    service_prefix = "aiplatform"
+    target_service = "us-central1-aiplatform.googleapis.com"
   }
 }
 

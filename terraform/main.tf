@@ -2,7 +2,7 @@ locals {
   psc_targets = {
     for k, v in var.psc_apis : k => {
       custom_domain  = "${k}.${var.dns_domain}"
-      target_service = "${v.service_prefix}.${var.region}.rep.googleapis.com"
+      target_service = v.target_service
       is_default     = v.is_default
     }
   }

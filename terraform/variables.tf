@@ -77,20 +77,20 @@ variable "allowed_client_ip_ranges" {
 
 variable "psc_apis" {
   type = map(object({
-    service_prefix = string
+    target_service = string
     is_default     = optional(bool, false)
   }))
-  description = "Map of Google APIs to expose via PSC NEGs and the Internal Application Load Balancer. Each key becomes a subdomain under dns_domain targeting <service_prefix>.<region>.rep.googleapis.com."
+  description = "Map of Google APIs to expose via PSC NEGs and the Internal Application Load Balancer. Each key becomes a subdomain under dns_domain."
   default = {
     storage = {
-      service_prefix = "storage"
+      target_service = "storage.us-central1.rep.googleapis.com"
       is_default     = true
     }
     bigquery = {
-      service_prefix = "bigquery"
+      target_service = "bigquery.us-central1.rep.googleapis.com"
     }
     aiplatform = {
-      service_prefix = "aiplatform"
+      target_service = "us-central1-aiplatform.googleapis.com"
     }
   }
 }
