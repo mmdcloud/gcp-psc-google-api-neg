@@ -1,3 +1,7 @@
+# ==============================================================================
+# Project & Location
+# ==============================================================================
+
 variable "project_id" {
   type        = string
   description = "The Google Cloud Project ID."
@@ -6,26 +10,47 @@ variable "project_id" {
 
 variable "region" {
   type        = string
-  description = "The GCP region for regional resources and the Internal Application Load Balancer."
+  description = "The GCP region for regional resources, PSC NEGs, and the Internal Application Load Balancer."
   default     = "us-central1"
 }
 
 variable "zone" {
   type        = string
-  description = "The GCP zone for zonal client resources."
+  description = "The GCP zone for the optional verification client VM."
   default     = "us-central1-a"
 }
 
 variable "name_prefix" {
   type        = string
-  description = "Naming prefix for resources."
+  description = "Naming prefix applied to all resources."
   default     = "psc-api"
 }
+
+variable "labels" {
+  type        = map(string)
+  description = "Common labels applied to supported resources."
+  default     = {}
+}
+
+# ==============================================================================
+# VPC & Networking
+# ==============================================================================
 
 variable "network_name" {
   type        = string
   description = "Name of the VPC network."
   default     = "psc-neg-vpc"
+}
+
+variable "vpc_routing_mode" {
+  type        = string
+  description = "VPC dynamic routing mode ('REGIONAL' or 'GLOBAL')."
+  default     = "REGIONAL"
+
+  validation {
+    condition     = contains(["REGIONAL", "GLOBAL"], var.vpc_routing_mode)
+    error_message = "vpc_routing_mode must be either 'REGIONAL' or 'GLOBAL'."
+  }
 }
 
 variable "workload_subnet_cidr" {
@@ -40,11 +65,66 @@ variable "proxy_subnet_cidr" {
   default     = "10.0.128.0/24"
 }
 
-variable "psc_target_service" {
-  type        = string
-  description = "The target Google API service for the PSC NEG. For Regional Backend Services, this MUST be a regional endpoint in the same region, formatted as '<service>.<region>.rep.googleapis.com' (e.g. 'storage.us-central1.rep.googleapis.com' or 'cloudkms.us-central1.rep.googleapis.com')."
-  default     = "storage.us-central1.rep.googleapis.com"
+variable "allowed_client_ip_ranges" {
+  type        = list(string)
+  description = "List of internal client CIDR ranges allowed to reach the Internal Load Balancer on port 80."
+  default     = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
 }
+
+# ==============================================================================
+# PSC Google API Targets
+# ==============================================================================
+
+variable "psc_apis" {
+  type = map(object({
+    service_prefix = string
+    is_default     = optional(bool, false)
+  }))
+  description = "Map of Google APIs to expose via PSC NEGs and the Internal Application Load Balancer. Each key becomes a subdomain under dns_domain targeting <service_prefix>.<region>.rep.googleapis.com."
+  default = {
+    storage = {
+      service_prefix = "storage"
+      is_default     = true
+    }
+    bigquery = {
+      service_prefix = "bigquery"
+    }
+    aiplatform = {
+      service_prefix = "aiplatform"
+    }
+  }
+}
+
+# ==============================================================================
+# Internal Load Balancer & Logging
+# ==============================================================================
+
+variable "allow_global_access" {
+  type        = bool
+  description = "Whether clients from any GCP region can reach the Internal Application Load Balancer."
+  default     = false
+}
+
+variable "enable_lb_logging" {
+  type        = bool
+  description = "Whether to enable HTTP request access logging on the load balancer backend services."
+  default     = true
+}
+
+variable "lb_log_sample_rate" {
+  type        = number
+  description = "Sample rate (0.0 to 1.0) for load balancer backend access logs."
+  default     = 1.0
+
+  validation {
+    condition     = var.lb_log_sample_rate >= 0.0 && var.lb_log_sample_rate <= 1.0
+    error_message = "lb_log_sample_rate must be between 0.0 and 1.0."
+  }
+}
+
+# ==============================================================================
+# Cloud DNS
+# ==============================================================================
 
 variable "dns_zone_name" {
   type        = string
@@ -58,33 +138,36 @@ variable "dns_domain" {
   default     = "internal.example.com"
 }
 
-variable "custom_domain" {
-  type        = string
-  description = "The fully qualified custom domain name for clients accessing the Google API through the load balancer (e.g. storage.internal.example.com)."
-  default     = "storage.internal.example.com"
+variable "dns_record_ttl" {
+  type        = number
+  description = "TTL in seconds for the private Cloud DNS A records."
+  default     = 300
 }
 
-variable "cloud_armor_allowed_ip_ranges" {
-  type        = list(string)
-  description = "List of client CIDR ranges permitted by Cloud Armor to access the backend service."
-  default     = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
-}
-
-variable "ssl_certificate" {
-  type        = string
-  description = "Custom SSL Certificate in PEM format. If left null, a self-signed certificate will be automatically generated."
-  default     = null
-}
-
-variable "ssl_private_key" {
-  type        = string
-  description = "Custom SSL Private Key in PEM format corresponding to ssl_certificate. If left null, an auto-generated private key will be used."
-  default     = null
-  sensitive   = true
-}
+# ==============================================================================
+# Verification Client VM
+# ==============================================================================
 
 variable "enable_client_vm" {
   type        = bool
-  description = "Whether to provision a private test VM instance in the workload subnet to test PSC NEG connectivity."
+  description = "Whether to provision a private test VM instance with a verification script to test Storage, BigQuery, and Vertex AI over PSC."
   default     = true
+}
+
+variable "client_vm_machine_type" {
+  type        = string
+  description = "Machine type for the verification client VM."
+  default     = "e2-medium"
+}
+
+variable "client_vm_image" {
+  type        = string
+  description = "Boot disk image for the verification client VM."
+  default     = "debian-cloud/debian-12"
+}
+
+variable "client_vm_tags" {
+  type        = list(string)
+  description = "Network tags applied to the verification client VM."
+  default     = ["psc-client"]
 }

@@ -335,8 +335,8 @@ resource "google_compute_backend_service" "serverless" {
   dynamic "backend" {
     for_each = each.value.groups
     content {
-      group                        = backend.value.group
-      capacity_scaler              = backend.value.capacity_scaler
+      group           = backend.value.group
+      capacity_scaler = backend.value.capacity_scaler
       # Below configurations are not needed for serverless NEG
 
       # balancing_mode               = backend.value.balancing_mode
@@ -453,10 +453,10 @@ resource "google_compute_region_backend_service" "serverless" {
   dynamic "backend" {
     for_each = each.value.groups
     content {
-      group                        = backend.value.group
-      capacity_scaler              = backend.value.capacity_scaler
+      group           = backend.value.group
+      capacity_scaler = backend.value.capacity_scaler
       # Below configurations are not needed for serverless NEG
-      
+
       # balancing_mode               = backend.value.balancing_mode
       # max_connections              = backend.value.max_connections
       # max_connections_per_endpoint = backend.value.max_connections_per_endpoint
@@ -536,12 +536,14 @@ locals {
       is_default    = v.is_default
       host_patterns = v.host_patterns
       path_patterns = v.path_patterns
+      host_rewrite  = v.host_rewrite
       }
     },
     { for k, v in var.backend_buckets : k => {
       is_default    = v.is_default
       host_patterns = v.host_patterns
       path_patterns = v.path_patterns
+      host_rewrite  = null
       }
     }
   )
@@ -558,11 +560,11 @@ locals {
 
   default_backend_key = one([for k, v in local.backend_meta : k if v.is_default])
 
-  # host_rule/path_matcher entries only for non-default backends with explicit
-  # host or path patterns configured.
+  # host_rule/path_matcher entries for non-default backends (or default backends with host_rewrite)
+  # that have explicit host or path patterns configured.
   routed_backends = {
     for k, v in local.backend_meta :
-    k => v if !v.is_default && (length(v.host_patterns) > 0 || length(v.path_patterns) > 0)
+    k => v if(!v.is_default || v.host_rewrite != null) && (length(v.host_patterns) > 0 || length(v.path_patterns) > 0)
   }
 
   backend_key_overlap = setintersection(toset(keys(var.backends)), toset(keys(var.backend_buckets)))
@@ -590,10 +592,26 @@ resource "google_compute_url_map" "this" {
       default_service = local.service_ids[path_matcher.key]
 
       dynamic "path_rule" {
-        for_each = length(path_matcher.value.path_patterns) > 0 ? [1] : []
+        for_each = path_matcher.value.host_rewrite == null && length(path_matcher.value.path_patterns) > 0 ? [1] : []
         content {
           paths   = path_matcher.value.path_patterns
           service = local.service_ids[path_matcher.key]
+        }
+      }
+
+      dynamic "route_rules" {
+        for_each = path_matcher.value.host_rewrite != null ? [1] : []
+        content {
+          priority = 1
+          match_rules {
+            prefix_match = "/"
+          }
+          service = local.service_ids[path_matcher.key]
+          route_action {
+            url_rewrite {
+              host_rewrite = path_matcher.value.host_rewrite
+            }
+          }
         }
       }
     }
@@ -623,10 +641,26 @@ resource "google_compute_region_url_map" "this" {
       default_service = local.service_ids[path_matcher.key]
 
       dynamic "path_rule" {
-        for_each = length(path_matcher.value.path_patterns) > 0 ? [1] : []
+        for_each = path_matcher.value.host_rewrite == null && length(path_matcher.value.path_patterns) > 0 ? [1] : []
         content {
           paths   = path_matcher.value.path_patterns
           service = local.service_ids[path_matcher.key]
+        }
+      }
+
+      dynamic "route_rules" {
+        for_each = path_matcher.value.host_rewrite != null ? [1] : []
+        content {
+          priority = 1
+          match_rules {
+            prefix_match = "/"
+          }
+          service = local.service_ids[path_matcher.key]
+          route_action {
+            url_rewrite {
+              host_rewrite = path_matcher.value.host_rewrite
+            }
+          }
         }
       }
     }

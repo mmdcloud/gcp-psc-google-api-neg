@@ -15,27 +15,18 @@ output "proxy_subnet_id" {
 
 output "load_balancer_ip" {
   value       = module.lb.lb_ip_address
-  description = "The internal IP address reserved for the Application Load Balancer."
+  description = "The internal IP address reserved for the Internal Application Load Balancer."
 }
 
-output "custom_domain_url" {
-  value       = "https://${var.custom_domain}"
-  description = "The custom HTTPS endpoint for clients to connect to the Google API."
-}
-
-output "psc_target_service" {
-  value       = var.psc_target_service
-  description = "The Google API target endpoint configured on the PSC NEG."
-}
-
-output "psc_neg_id" {
-  value       = module.psc_neg.id
-  description = "The resource ID of the PSC Network Endpoint Group."
-}
-
-output "psc_neg_name" {
-  value       = module.psc_neg.name
-  description = "The name of the PSC Network Endpoint Group."
+output "psc_api_endpoints" {
+  value = {
+    for k, v in local.psc_targets : k => {
+      custom_url     = "http://${v.custom_domain}"
+      target_service = v.target_service
+      psc_neg_id     = module.psc_neg[k].id
+    }
+  }
+  description = "Map of configured Google APIs (Cloud Storage, BigQuery, Vertex AI) with their custom HTTP URLs, regional PSC targets, and PSC NEG IDs."
 }
 
 output "test_client_ssh_command" {
@@ -43,7 +34,7 @@ output "test_client_ssh_command" {
   description = "Command to SSH into the test VM through Identity-Aware Proxy."
 }
 
-output "curl_verification_command" {
-  value       = "curl -vk https://${var.custom_domain}"
-  description = "Example curl command to run inside a VPC client to verify PSC NEG backend connectivity."
+output "verification_command" {
+  value       = var.enable_client_vm ? "/usr/local/bin/test-psc-apis.sh" : null
+  description = "Verification script installed on the test VM to validate DNS resolution and Cloud Storage, BigQuery, and Vertex AI connectivity over PSC."
 }

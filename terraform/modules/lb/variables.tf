@@ -94,6 +94,7 @@ variable "backends" {
     log_sample_rate     = optional(number, 1.0)
     host_patterns       = optional(list(string), [])
     path_patterns       = optional(list(string), [])
+    host_rewrite        = optional(string, null)
     health_check_id     = optional(string)
     manage_health_check = optional(bool, true)
     is_serverless_neg   = optional(bool, false)
