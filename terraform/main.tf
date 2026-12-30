@@ -41,14 +41,14 @@ module "vpc" {
     [
       {
         name          = "${var.network_name}-allow-client-to-ilb"
-        description   = "Allow internal clients to access the Internal Load Balancer on port 80"
+        description   = "Allow internal clients to access the Internal Load Balancer on port 443"
         direction     = "INGRESS"
         priority      = 1000
         source_ranges = var.allowed_client_ip_ranges
         allow_list = [
           {
             protocol = "tcp"
-            ports    = ["80"]
+            ports    = ["443"]
           }
         ]
       },
@@ -102,8 +102,50 @@ module "psc_neg" {
 }
 
 # ------------------------------------------------------------------------------
-# 3. REGIONAL INTERNAL APPLICATION LOAD BALANCER (modules/lb)
-#    HTTP-only frontend (port 80) -> HTTPS backend to Google API PSC NEGs
+# 3. REGIONAL SSL CERTIFICATE (Required for INTERNAL LB with enable_ssl = true)
+# ------------------------------------------------------------------------------
+resource "tls_private_key" "self_signed" {
+  count     = var.ssl_certificate == null ? 1 : 0
+  algorithm = "RSA"
+  rsa_bits  = 2048
+}
+
+resource "tls_self_signed_cert" "self_signed" {
+  count           = var.ssl_certificate == null ? 1 : 0
+  private_key_pem = tls_private_key.self_signed[0].private_key_pem
+
+  subject {
+    common_name  = "*.${var.dns_domain}"
+    organization = "Internal Enterprise Services"
+  }
+
+  validity_period_hours = 8760
+
+  allowed_uses = [
+    "key_encipherment",
+    "digital_signature",
+    "server_auth",
+  ]
+
+  dns_names = local.custom_domains
+}
+
+resource "google_compute_region_ssl_certificate" "this" {
+  name_prefix = "${var.name_prefix}-cert-"
+  project     = var.project_id
+  region      = var.region
+  description = "SSL Certificate for ${var.name_prefix} Internal Load Balancer"
+  certificate = var.ssl_certificate != null ? var.ssl_certificate : tls_self_signed_cert.self_signed[0].cert_pem
+  private_key = var.ssl_private_key != null ? var.ssl_private_key : tls_private_key.self_signed[0].private_key_pem
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+# ------------------------------------------------------------------------------
+# 4. REGIONAL INTERNAL APPLICATION LOAD BALANCER (modules/lb)
+#    HTTPS frontend (port 443) -> HTTPS backend to Google API PSC NEGs
 # ------------------------------------------------------------------------------
 module "lb" {
   source = "./modules/lb"
@@ -119,12 +161,15 @@ module "lb" {
   create_proxy_only_subnet = false
   create_static_ip         = true
 
-  # HTTP-only frontend listener configuration
-  enable_http             = true
-  enable_ssl              = false
-  managed_ssl_certificate = false
-  allow_global_access     = var.allow_global_access
-  labels                  = var.labels
+  # HTTPS listener configuration
+  enable_http                = false
+  enable_ssl                 = true
+  managed_ssl_certificate    = false
+  ssl_certificate_ids        = [google_compute_region_ssl_certificate.this.id]
+  ssl_policy_profile         = var.ssl_policy_profile
+  ssl_policy_min_tls_version = var.ssl_policy_min_tls_version
+  allow_global_access        = var.allow_global_access
+  labels                     = var.labels
 
   # Cloud Armor is not supported on INTERNAL LBs in modules/lb
   enable_cloud_armor = false
@@ -188,8 +233,7 @@ resource "google_service_account" "client_sa" {
 
 resource "google_project_iam_member" "client_sa_roles" {
   for_each = var.enable_client_vm ? toset([
-    "roles/storage.objectViewer",
-    "roles/bigquery.metadataViewer",
+    "roles/viewer",
     "roles/aiplatform.user",
   ]) : toset([])
 
@@ -229,7 +273,9 @@ module "client_vm" {
   metadata_startup_script = <<-EOT
     #!/bin/bash
     set -euo pipefail
-    apt-get update && apt-get install -y curl dnsutils jq
+
+    echo '${base64encode(var.ssl_certificate != null ? var.ssl_certificate : tls_self_signed_cert.self_signed[0].cert_pem)}' | base64 -d > /usr/local/share/ca-certificates/psc-ilb.crt
+    update-ca-certificates
 
     echo '${base64encode(<<-SCRIPT
       #!/bin/bash
@@ -238,32 +284,34 @@ module "client_vm" {
       PROJECT_ID="${var.project_id}"
       REGION="${var.region}"
       ILB_IP="${module.lb.lb_ip_address}"
+
       TOKEN=$(curl -sf -H "Metadata-Flavor: Google" \
-        "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token" | jq -r .access_token)
+        "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token" \
+        | python3 -c "import sys, json; print(json.load(sys.stdin)['access_token'])")
 
       echo "=== 1. DNS Resolution Check (Expected ILB IP: $ILB_IP) ==="
       for domain in ${join(" ", local.custom_domains)}; do
-        resolved=$(dig +short "$domain" | tail -n1)
-        echo "  $domain -> $resolved"
+        resolved=$(getent ahostsv4 "$domain" | awk '{print $1; exit}' || true)
+        echo "  $domain -> $${resolved:-FAILED}"
       done
 
       echo ""
       echo "=== 2. Cloud Storage API via PSC NEG ==="
-      curl -sS -o /dev/null -w "  HTTP %%{http_code} (Storage: http://storage.${var.dns_domain})\n" \
+      curl -sS -o /dev/null -w "  HTTP %%{http_code} (Storage: https://storage.${var.dns_domain})\n" \
         -H "Authorization: Bearer $TOKEN" \
-        "http://storage.${var.dns_domain}/storage/v1/b?project=$PROJECT_ID"
+        "https://storage.${var.dns_domain}/storage/v1/b?project=$PROJECT_ID"
 
       echo ""
       echo "=== 3. BigQuery API via PSC NEG ==="
-      curl -sS -o /dev/null -w "  HTTP %%{http_code} (BigQuery: http://bigquery.${var.dns_domain})\n" \
+      curl -sS -o /dev/null -w "  HTTP %%{http_code} (BigQuery: https://bigquery.${var.dns_domain})\n" \
         -H "Authorization: Bearer $TOKEN" \
-        "http://bigquery.${var.dns_domain}/bigquery/v2/projects/$PROJECT_ID/datasets"
+        "https://bigquery.${var.dns_domain}/bigquery/v2/projects/$PROJECT_ID/datasets"
 
       echo ""
       echo "=== 4. Vertex AI API via PSC NEG ==="
-      curl -sS -o /dev/null -w "  HTTP %%{http_code} (Vertex AI: http://aiplatform.${var.dns_domain})\n" \
+      curl -sS -o /dev/null -w "  HTTP %%{http_code} (Vertex AI: https://aiplatform.${var.dns_domain})\n" \
         -H "Authorization: Bearer $TOKEN" \
-        "http://aiplatform.${var.dns_domain}/v1/projects/$PROJECT_ID/locations/$REGION/endpoints"
+        "https://aiplatform.${var.dns_domain}/v1/projects/$PROJECT_ID/locations/$REGION/endpoints"
     SCRIPT
 )}' | base64 -d > /usr/local/bin/test-psc-apis.sh
     chmod +x /usr/local/bin/test-psc-apis.sh

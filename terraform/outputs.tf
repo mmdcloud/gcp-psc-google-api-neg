@@ -21,12 +21,12 @@ output "load_balancer_ip" {
 output "psc_api_endpoints" {
   value = {
     for k, v in local.psc_targets : k => {
-      custom_url     = "http://${v.custom_domain}"
+      custom_url     = "https://${v.custom_domain}"
       target_service = v.target_service
       psc_neg_id     = module.psc_neg[k].id
     }
   }
-  description = "Map of configured Google APIs (Cloud Storage, BigQuery, Vertex AI) with their custom HTTP URLs, regional PSC targets, and PSC NEG IDs."
+  description = "Map of configured Google APIs (Cloud Storage, BigQuery, Vertex AI) with their custom HTTPS URLs, regional PSC targets, and PSC NEG IDs."
 }
 
 output "test_client_ssh_command" {

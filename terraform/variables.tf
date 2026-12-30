@@ -67,7 +67,7 @@ variable "proxy_subnet_cidr" {
 
 variable "allowed_client_ip_ranges" {
   type        = list(string)
-  description = "List of internal client CIDR ranges allowed to reach the Internal Load Balancer on port 80."
+  description = "List of internal client CIDR ranges allowed to reach the Internal Load Balancer on port 443."
   default     = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
 }
 
@@ -96,13 +96,38 @@ variable "psc_apis" {
 }
 
 # ==============================================================================
-# Internal Load Balancer & Logging
+# Internal Load Balancer, TLS & Logging
 # ==============================================================================
 
 variable "allow_global_access" {
   type        = bool
   description = "Whether clients from any GCP region can reach the Internal Application Load Balancer."
   default     = false
+}
+
+variable "ssl_policy_profile" {
+  type        = string
+  description = "SSL policy profile ('COMPATIBLE', 'MODERN', 'RESTRICTED', or 'CUSTOM')."
+  default     = "RESTRICTED"
+}
+
+variable "ssl_policy_min_tls_version" {
+  type        = string
+  description = "Minimum TLS version for the SSL policy ('TLS_1_0', 'TLS_1_1', or 'TLS_1_2')."
+  default     = "TLS_1_2"
+}
+
+variable "ssl_certificate" {
+  type        = string
+  description = "Custom SSL Certificate in PEM format. If left null, a self-signed certificate covering all psc_apis domains will be generated."
+  default     = null
+}
+
+variable "ssl_private_key" {
+  type        = string
+  description = "Custom SSL Private Key in PEM format corresponding to ssl_certificate. If left null, an auto-generated private key will be used."
+  default     = null
+  sensitive   = true
 }
 
 variable "enable_lb_logging" {

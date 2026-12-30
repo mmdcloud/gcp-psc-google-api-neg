@@ -43,11 +43,13 @@ psc_apis = {
 }
 
 # ==============================================================================
-# Internal Load Balancer & Logging (HTTP-only frontend)
+# Internal Load Balancer, TLS & Logging
 # ==============================================================================
-allow_global_access = false
-enable_lb_logging   = true
-lb_log_sample_rate  = 1.0
+allow_global_access        = false
+ssl_policy_profile         = "RESTRICTED"
+ssl_policy_min_tls_version = "TLS_1_2"
+enable_lb_logging          = true
+lb_log_sample_rate         = 1.0
 
 # ==============================================================================
 # Cloud DNS
